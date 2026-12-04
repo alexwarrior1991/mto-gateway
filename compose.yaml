@@ -23,6 +23,7 @@ services:
       MTO_USERS_URL: ${MTO_USERS_URL:-http://host.docker.internal:8084}
       MTO_NOTIFICATION_URL: ${MTO_NOTIFICATION_URL:-http://host.docker.internal:8086}
       MTO_RESOURCES_URL: ${MTO_RESOURCES_URL:-http://host.docker.internal:8089}
+      MTO_PRODUCTION_URL: ${MTO_PRODUCTION_URL:-http://host.docker.internal:8091}
       KEYCLOAK_ISSUER_URI: ${KEYCLOAK_ISSUER_URI:-http://auth.mto.local:8082/realms/mto}
       # El colector vive en el stack de mto-configuration y se alcanza por el host, igual que
       # Keycloak. El gateway es donde NACE la traza, asi que si esta URL no apunta al mismo

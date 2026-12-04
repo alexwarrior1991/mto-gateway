@@ -24,6 +24,7 @@ Servicios detrás:
 | [`mto-users`](../mto-users) | Administración de usuarios, roles y perfiles del realm sobre la Admin API de Keycloak. |
 | [`mto-notification`](../mto-notification) | Registro de actividad del dominio y notificaciones: la bandeja de cada persona, el registro, los accesos y su administración. |
 | [`mto-resources`](../mto-resources) | Personal, organización y flota: las personas y su jerarquía (jefe de equipo, supervisor, jefe de supervisores, jefe de mantenimiento, jefe de proyecto), los equipos con sus linemen y los vehículos de vía, de carretera y biviales con su ubicación. |
+| [`mto-production`](../mto-production) | Control de producción de la obra: los partes diarios de los equipos de construcción y el avance por actividad, vía y paquete de ejecución. |
 
 ---
 
@@ -43,6 +44,8 @@ Servicios detrás:
 | `/api/notifications/**` | `MTO_NOTIFICATION_URL` | `/api/v1/notifications/**` | `mtoNotification` |
 | `/api/resources/actuator/**` | `MTO_RESOURCES_URL` | `/actuator/**` | no |
 | `/api/resources/**` | `MTO_RESOURCES_URL` | `/api/v1/resources/**` | `mtoResources` |
+| `/api/production/actuator/**` | `MTO_PRODUCTION_URL` | `/actuator/**` | no |
+| `/api/production/**` | `MTO_PRODUCTION_URL` | `/api/v1/production/**` | `mtoProduction` |
 | `/actuator/**` | *el propio gateway* | — | — |
 
 Tres detalles que evitan sorpresas:
@@ -87,7 +90,7 @@ timeouts son globales y no saben qué rutas existen.
    app:
      services:
        signalling:
-         url: ${MTO_SIGNALLING_URL:http://localhost:8091}
+         url: ${MTO_SIGNALLING_URL:http://localhost:8092}
    ```
 
 2. Añade sus dos rutas: la de Actuator con un `order` bajo y la de la API con uno alto.
@@ -121,10 +124,10 @@ timeouts son globales y no saben qué rutas existen.
 3. Declara su instancia en `resilience4j.circuitbreaker.instances`, añade `MTO_SIGNALLING_URL` a
    `.env.example`, a `compose.yaml`, a `application-docker.yaml` y a la tabla de este README, y añade
    un caso a `GatewayRoutingIntegrationTest`, otro a `GatewayFallbackIntegrationTest` y la ruta a la
-   lista de `MtoGatewayApplicationTests`. El último que entró por aquí fue `mto-resources`
-   (`/api/resources/**` → `/api/v1/resources/**`, circuito `mtoResources`, puerto 8089). El ejemplo
-   usa el 8091 porque del 8080 al 8090 ya están ocupados (`mto-field` y su segunda réplica son el
-   8087 y el 8088, y el gateway el 8090).
+   lista de `MtoGatewayApplicationTests`. El último que entró por aquí fue `mto-production`
+   (`/api/production/**` → `/api/v1/production/**`, circuito `mtoProduction`, puerto 8091). El ejemplo
+   usa el 8092 porque del 8080 al 8091 ya están ocupados (`mto-field` y su segunda réplica son el
+   8087 y el 8088, el gateway el 8090 y `mto-production` el 8091).
 
 Las sondas de salud del servicio nuevo quedan abiertas sin tocar nada: la regla de seguridad usa el
 comodín `/api/*/actuator/health`. Lo que sí se declara en `FallbackController.SERVICES` es su nombre
@@ -149,6 +152,7 @@ partir de una base.
 | `MTO_USERS_URL` | `http://localhost:8084` | Destino de `/api/users/**` |
 | `MTO_NOTIFICATION_URL` | `http://localhost:8086` | Destino de `/api/notifications/**` |
 | `MTO_RESOURCES_URL` | `http://localhost:8089` | Destino de `/api/resources/**` |
+| `MTO_PRODUCTION_URL` | `http://localhost:8091` | Destino de `/api/production/**` |
 | `GATEWAY_CONNECT_TIMEOUT` | `2s` | Abrir el socket contra el servicio |
 | `GATEWAY_READ_TIMEOUT` | `15s` | Tiempo máximo sin recibir bytes |
 | `GATEWAY_CIRCUIT_BREAKER_TIMEOUT` | `20s` | Red de seguridad de Resilience4j |
@@ -169,7 +173,7 @@ partir de una base.
 > **Aviso sobre puertos.** En local, `mto-stock` escucha en el **8080**, `mto-configuration` en el
 > **8081**, Keycloak en el **8082**, `mto-maintenance` en el **8083**, `mto-users` en el **8084**, el backoffice en el
 > **8085**, `mto-notification` en el **8086**, `mto-field` en el **8087** y el **8088** (Actuator; no pasa por el gateway) y
-> `mto-resources` en el **8089**. Por eso el gateway usa el 8090 y `MTO_STOCK_URL` apunta al
+> `mto-resources` en el **8089** (y `mto-production` en el **8091**, detrás del gateway). Por eso el gateway usa el 8090 y `MTO_STOCK_URL` apunta al
 > 8080. Un gateway apuntando al 8082 arrancaría sin quejarse y devolvería 404 del proveedor de
 > identidad, que se parecen mucho a un fallo de enrutado.
 

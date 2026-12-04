@@ -114,6 +114,14 @@ spring:
               filters:
                 - RewritePath=/api/resources/actuator(?<segment>.*), /actuator$\{segment}
 
+            - id: mto-production-actuator
+              uri: ${app.services.production.url}
+              order: 5
+              predicates:
+                - Path=/api/production/actuator/**
+              filters:
+                - RewritePath=/api/production/actuator(?<segment>.*), /actuator$\{segment}
+
             # --- API de cada servicio ------------------------------------------------------
             # El prefijo publico no lleva version a proposito: '/api/configuration' es el contrato
             # con el cliente y '/api/v1/configuration' es un detalle interno del servicio. El dia
@@ -207,6 +215,20 @@ spring:
                     id: mtoResources
                     fallbackUri: forward:/fallback/resources
 
+            # Control de produccion de la obra: los partes diarios de los equipos de construccion y
+            # el avance por actividad, via y paquete de ejecucion. Los dos prefijos coinciden.
+            - id: mto-production-api
+              uri: ${app.services.production.url}
+              order: 15
+              predicates:
+                - Path=/api/production/**
+              filters:
+                - RewritePath=/api/production(?<segment>.*), /api/v1/production$\{segment}
+                - name: CircuitBreaker
+                  args:
+                    id: mtoProduction
+                    fallbackUri: forward:/fallback/production
+
 server:
   # 8090 y no 8080: en local el 8080 lo ocupa mto-stock, el 8081 mto-configuration y el 8082
   # Keycloak.
@@ -265,6 +287,8 @@ resilience4j:
       mtoNotification:
         base-config: default
       mtoResources:
+        base-config: default
+      mtoProduction:
         base-config: default
 
 management:
@@ -346,6 +370,9 @@ app:
     resources:
       # 8089: el siguiente libre despues de las dos replicas de mto-field (8087 y 8088).
       url: ${MTO_RESOURCES_URL:http://localhost:8089}
+    production:
+      # 8091: el siguiente libre despues del propio gateway (8090).
+      url: ${MTO_PRODUCTION_URL:http://localhost:8091}
 
   security:
     # Cliente de este servicio en el realm. Lo usa el conversor para leer los roles de
