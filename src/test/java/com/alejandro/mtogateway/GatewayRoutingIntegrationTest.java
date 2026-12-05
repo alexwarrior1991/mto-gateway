@@ -186,6 +186,7 @@ class GatewayRoutingIntegrationTest {
         registry.add("app.services.users.url", () -> uri);
         registry.add("app.services.notification.url", () -> uri);
         registry.add("app.services.resources.url", () -> uri);
+        registry.add("app.services.production.url", () -> uri);
     }
 
     @AfterAll
@@ -339,6 +340,22 @@ class GatewayRoutingIntegrationTest {
     @Test
     void theResourcesActuatorRouteWinsOverItsApiRoute() throws Exception {
         HttpResponse<String> response = anonymous("/api/resources/actuator/health");
+
+        assertEquals(200, response.statusCode(), "La sonda de salud no exige token");
+        assertEquals(List.of("/actuator/health"), RECEIVED_PATHS);
+    }
+
+    @Test
+    void theProductionPrefixIsRewrittenToTheVersionedInternalPath() throws Exception {
+        HttpResponse<String> response = authenticated("/api/production/tracks/52/progress?executionPackageId=5");
+
+        assertEquals(200, response.statusCode());
+        assertEquals(List.of("/api/v1/production/tracks/52/progress?executionPackageId=5"), RECEIVED_PATHS);
+    }
+
+    @Test
+    void theProductionActuatorRouteWinsOverItsApiRoute() throws Exception {
+        HttpResponse<String> response = anonymous("/api/production/actuator/health");
 
         assertEquals(200, response.statusCode(), "La sonda de salud no exige token");
         assertEquals(List.of("/actuator/health"), RECEIVED_PATHS);

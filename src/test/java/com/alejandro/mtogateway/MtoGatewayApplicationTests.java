@@ -73,13 +73,13 @@ class MtoGatewayApplicationTests {
 
         assertEquals(
                 List.of("mto-configuration-actuator", "mto-stock-actuator", "mto-maintenance-actuator", "mto-users-actuator",
-                        "mto-notification-actuator", "mto-resources-actuator",
+                        "mto-notification-actuator", "mto-resources-actuator", "mto-production-actuator",
                         "mto-configuration-api", "mto-stock-api", "mto-maintenance-api", "mto-users-api", "mto-notification-api",
-                        "mto-resources-api"),
+                        "mto-resources-api", "mto-production-api"),
                 routes.stream().map(RouteProperties::getId).toList());
 
-        int lastActuatorOrder = routes.subList(0, 6).stream().mapToInt(RouteProperties::getOrder).max().orElseThrow();
-        int firstApiOrder = routes.subList(6, 12).stream().mapToInt(RouteProperties::getOrder).min().orElseThrow();
+        int lastActuatorOrder = routes.subList(0, 7).stream().mapToInt(RouteProperties::getOrder).max().orElseThrow();
+        int firstApiOrder = routes.subList(7, 14).stream().mapToInt(RouteProperties::getOrder).min().orElseThrow();
         assertTrue(lastActuatorOrder < firstApiOrder,
                 "Las rutas de Actuator tienen que evaluarse antes que el comodín de la API");
     }

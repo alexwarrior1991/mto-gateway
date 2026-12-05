@@ -51,7 +51,8 @@ public class FallbackController {
             "maintenance", new DownstreamService("mto-maintenance", "mtoMaintenance"),
             "users", new DownstreamService("mto-users", "mtoUsers"),
             "notification", new DownstreamService("mto-notification", "mtoNotification"),
-            "resources", new DownstreamService("mto-resources", "mtoResources")
+            "resources", new DownstreamService("mto-resources", "mtoResources"),
+            "production", new DownstreamService("mto-production", "mtoProduction")
     );
 
     private final CircuitBreakerRegistry circuitBreakerRegistry;
