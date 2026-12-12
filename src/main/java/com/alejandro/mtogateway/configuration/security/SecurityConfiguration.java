@@ -45,7 +45,7 @@ import java.util.List;
  */
 @Configuration
 @EnableWebSecurity
-@EnableConfigurationProperties({SecurityProperties.class, CorrelationIdProperties.class})
+@EnableConfigurationProperties({SecurityProperties.class, CorrelationIdProperties.class, KeycloakHttpProperties.class})
 public class SecurityConfiguration {
 
     /**
@@ -203,14 +203,20 @@ public class SecurityConfiguration {
      * .well-known/openid-configuration}. Con el JWK Set la descarga es perezosa —la primera vez que
      * llega un token— y un reinicio simultáneo de la plataforma deja de ser un fallo de arranque.
      * Misma decisión, y por el mismo motivo, que en {@code mto-configuration} y {@code mto-stock}.
+     *
+     * <p>Esa descarga lleva plazo ({@code app.keycloak.http.jwk-set-*}): por defecto son 30 s de
+     * conexión y 30 s de lectura, y con un Keycloak que acepta la conexión y no contesta cada petición
+     * con un token cuya clave no está en la caché se quedaba ese tiempo esperando en el gateway.</p>
      */
     @Bean
-    public JwtDecoder jwtDecoder(OAuth2ResourceServerProperties properties) {
+    public JwtDecoder jwtDecoder(OAuth2ResourceServerProperties properties, KeycloakHttpProperties httpProperties) {
         OAuth2ResourceServerProperties.Jwt jwtProperties = properties.getJwt();
         String issuerUri = jwtProperties.getIssuerUri();
 
         NimbusJwtDecoder jwtDecoder = NimbusJwtDecoder
                 .withJwkSetUri(resolveJwkSetUri(jwtProperties))
+                .restOperations(KeycloakHttpClients.jwkSetRestOperations(
+                        httpProperties.jwkSetConnectTimeout(), httpProperties.jwkSetReadTimeout()))
                 .build();
 
         // Se parte del validador por defecto en vez de reemplazarlo: incluye la comprobación de

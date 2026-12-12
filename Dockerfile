@@ -30,4 +30,7 @@ ENV SPRING_PROFILES_ACTIVE=docker \
 EXPOSE 8090
 
 USER 1001
-ENTRYPOINT ["sh", "-c", "java $JAVA_OPTS -jar /app/app.jar"]
+# 'exec': la JVM sustituye al shell y es el PID 1, asi que recibe el SIGTERM del orquestador y hace el
+# apagado ordenado (server.shutdown=graceful). Sin el, la senal se quedaba en el shell y el contenedor
+# moria con SIGKILL pasado el plazo, cortando las peticiones en vuelo.
+ENTRYPOINT ["sh", "-c", "exec java $JAVA_OPTS -jar /app/app.jar"]

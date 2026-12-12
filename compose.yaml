@@ -25,6 +25,8 @@ services:
       MTO_RESOURCES_URL: ${MTO_RESOURCES_URL:-http://host.docker.internal:8089}
       MTO_PRODUCTION_URL: ${MTO_PRODUCTION_URL:-http://host.docker.internal:8091}
       KEYCLOAK_ISSUER_URI: ${KEYCLOAK_ISSUER_URI:-http://auth.mto.local:8082/realms/mto}
+      KEYCLOAK_JWK_SET_CONNECT_TIMEOUT: ${KEYCLOAK_JWK_SET_CONNECT_TIMEOUT:-2s}
+      KEYCLOAK_JWK_SET_READ_TIMEOUT: ${KEYCLOAK_JWK_SET_READ_TIMEOUT:-3s}
       # El colector vive en el stack de mto-configuration y se alcanza por el host, igual que
       # Keycloak. El gateway es donde NACE la traza, asi que si esta URL no apunta al mismo
       # sitio que la de los otros dos, no hay traza distribuida que valga.

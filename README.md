@@ -154,13 +154,14 @@ partir de una base.
 | `MTO_RESOURCES_URL` | `http://localhost:8089` | Destino de `/api/resources/**` |
 | `MTO_PRODUCTION_URL` | `http://localhost:8091` | Destino de `/api/production/**` |
 | `GATEWAY_CONNECT_TIMEOUT` | `2s` | Abrir el socket contra el servicio |
-| `GATEWAY_READ_TIMEOUT` | `15s` | Tiempo máximo sin recibir bytes |
+| `GATEWAY_READ_TIMEOUT` | `15s` | Plazo **total** de la llamada al servicio, desde que sale la petición hasta leer la respuesta entera; vencido, 504. Ver [Timeouts y resiliencia](#timeouts-y-resiliencia) |
 | `GATEWAY_CIRCUIT_BREAKER_TIMEOUT` | `20s` | Red de seguridad de Resilience4j |
 | `GATEWAY_MAX_REQUEST_BODY_SIZE` | `21MB` | Lo más que mide el cuerpo de una petición; por encima, 413. Ver [Cuerpos y subidas](#cuerpos-y-subidas) |
 | `KEYCLOAK_ISSUER_URI` | `http://auth.mto.local:8082/realms/mto` | Realm que emite los tokens |
 | `KEYCLOAK_CLIENT_ID` | `mto-gateway-api` | Cliente del que se leen los roles de operación |
 | `KEYCLOAK_AUDIENCE_VALIDATION_ENABLED` | `false` | Ver [Seguridad](#seguridad) |
 | `KEYCLOAK_AUDIENCE` | *(vacío)* | Obligatoria si la anterior es `true` |
+| `KEYCLOAK_JWK_SET_CONNECT_TIMEOUT` / `KEYCLOAK_JWK_SET_READ_TIMEOUT` | `2s` / `3s` | Descarga del JWK Set con el que se validan los tokens |
 | `APP_CORS_ALLOWED_ORIGINS` | `http://localhost:4200,http://localhost:5173` | Lista separada por comas, sin comodines |
 | `SERVER_FORWARD_HEADERS_STRATEGY` | `none` | `framework` solo detrás de un ingress de confianza |
 | `GATEWAY_TRUSTED_PROXIES` | *(vacío)* | Proxies a los que se cree el `X-Forwarded-For`: IP o CIDR, separados por comas. Ver [De dónde viene la llamada](#de-dónde-viene-la-llamada) |
@@ -342,6 +343,13 @@ descubrimiento es una llamada HTTP bloqueante al crear el bean, así que el gate
 Keycloak todavía no está listo. Con el JWK Set la descarga es perezosa y un reinicio simultáneo de la
 plataforma deja de ser un fallo de arranque.
 
+Esa descarga lleva plazo: 2 s para conectar y 3 s por lectura (`app.keycloak.http.jwk-set-*`,
+`KEYCLOAK_JWK_SET_CONNECT_TIMEOUT` y `KEYCLOAK_JWK_SET_READ_TIMEOUT`), en vez de los 30 s y 30 s del
+decodificador por defecto: con un Keycloak que acepta la conexión y no contesta, cada petición cuyo
+token obliga a descargar el JWK Set se quedaba ese tiempo esperando en el gateway. Vencido, el token
+se rechaza (401). No se sirve un JWK Set caducado si Keycloak no responde: Spring Security no ofrece
+una forma limpia de hacerlo. Un plazo a cero o negativo impide arrancar.
+
 ### El cliente en Keycloak
 
 El gateway aporta su propio cliente al realm con `keycloak/mto-gateway-partial-import.json`, igual
@@ -497,7 +505,7 @@ El gateway no interpreta el cuerpo de una petición: lo pasa al servicio byte a 
   memoria —cualquier JSON— y, por encima, en un fichero temporal de `java.io.tmpdir` que se borra al
   terminar la petición (como mucho, el tope por subida en curso). El proxy por sí solo lo copia al
   vuelo, y entonces los timeouts hacia el servicio incluían lo que el cliente tardaba en mandarlo:
-  una subida que tardara más de `GATEWAY_READ_TIMEOUT` en llegar acababa en el 503 del fallback, o
+  una subida que tardara más de `GATEWAY_READ_TIMEOUT` en llegar acababa en el fallback, o
   en una conexión cortada, con el servicio sano, y contaba como fallo suyo para abrir el circuito.
   Ahora miden solo al servicio, y un cliente lento no le retiene una conexión. Lo que tarda el
   cliente lo acota Tomcat (`server.tomcat.connection-timeout`, 20 s sin recibir nada).
@@ -512,12 +520,37 @@ tope y con una subida más lenta que los timeouts.
   en plural de Boot 4.1; las `spring.http.client.*` en singular están deprecadas. El proxy del
   gateway es un `RestClient` sobre el `ClientHttpRequestFactory` de Boot, así que es ahí y no bajo
   `spring.cloud.gateway` donde se ajustan.
-- Cada ruta de API lleva un `CircuitBreaker` de Resilience4j con su `fallbackUri`. Con el circuito
-  abierto, la respuesta es un **503** con `Retry-After` (expuesta por [CORS](#cors)) y un cuerpo
-  `application/problem+json` que dice qué servicio concreto no está disponible, en vez de un 500 con
-  la traza del proxy dentro. Las rutas de Actuator **no** llevan circuit breaker: son la sonda con
-  la que se comprueba si el servicio está vivo, y taparla con un fallback es quedarse sin la única
-  respuesta útil.
+  - `connect-timeout` (2 s) es abrir la conexión con el servicio.
+  - `read-timeout` (15 s) es, con el cliente HTTP de la JDK —el que Boot usa aquí—, un **plazo total
+    de la llamada**: cuenta desde que sale la petición hasta que se ha leído la respuesta entera
+    (`JdkClientHttpRequest` cancela la petición al cumplirse, también a mitad del cuerpo). No es un
+    máximo sin recibir bytes: un servicio que contesta despacio pero sin pausas se corta igual.
+- Cada ruta de API lleva un `CircuitBreaker` de Resilience4j con su `fallbackUri`. Cuando la llamada
+  falla, la respuesta la da `FallbackController`, en `application/problem+json`, con el servicio
+  concreto (`service`), la correlación (`correlationId`) y la ruta pedida (`instance`), en vez de un
+  500 con la traza del proxy dentro. **Qué responde depende de si la petición llegó a salir**:
+
+  | Qué pasó | Respuesta | Qué puede hacer el cliente |
+  |---|---|---|
+  | El circuito está abierto, la conexión se rechaza o no se abre en `connect-timeout`: la petición **no salió** | **503** con `Retry-After` (expuesta por [CORS](#cors)) | Reintentar pasado ese tiempo: no se hizo nada |
+  | La petición salió y el servicio no contestó dentro de `read-timeout` (o lo cortó el `TimeLimiter`) | **504**, **sin** `Retry-After`; el detalle dice que no se sabe si la operación se hizo | Comprobar antes de repetir: el servicio pudo recibirla y terminarla después |
+
+  Antes los dos casos eran el mismo 503 «reintenta», y una escritura que tardaba más de 15 s invitaba
+  a repetirla sobre una que quizá ya estaba hecha. El gateway lo distingue por la excepción que el
+  filtro `CircuitBreaker` deja en el atributo `MvcUtils.CIRCUITBREAKER_EXECUTION_EXCEPTION_ATTR` de la
+  petición antes del `forward`: `CallNotPermittedException` (circuito abierto), una causa
+  `ConnectException` / `HttpConnectTimeoutException` (no conectó), una causa `HttpTimeoutException`
+  (el `read-timeout`) o `TimeoutException` (el `TimeLimiter`). Cualquier otro fallo sigue siendo el
+  503. El cuerpo del 504 es el mismo que el del 503, con `status: 504`:
+
+  ```json
+  {"title": "Gateway Timeout", "status": 504,
+   "detail": "El servicio mto-stock no ha contestado a tiempo. No se sabe si la operación se hizo: compruébalo antes de repetirla.",
+   "instance": "/api/stock/movements/outputs", "service": "mto-stock", "correlationId": "…"}
+  ```
+
+  Las rutas de Actuator **no** llevan circuit breaker: son la sonda con la que se comprueba si el
+  servicio está vivo, y taparla con un fallback es quedarse sin la única respuesta útil.
 - El `Retry-After` de ese 503 **se lee de la configuración real del circuito**
   (`wait-duration-in-open-state`), no va escrito en el código: es el tiempo que va a tardar en dejar
   pasar la primera llamada de prueba, así que reintentar antes solo suma peticiones rechazadas.
@@ -536,9 +569,9 @@ tope y con una subida más lenta que los timeouts.
   un fichero no entra. El `202` de una importación llega en cuanto el servicio ha leído el fichero;
   el trabajo sigue aparte.
 
-> **Streaming.** `read-timeout` es un tiempo máximo *sin recibir bytes*, no un presupuesto total de
-> la petición. Un SSE o un *long-poll* que se quede callado más de ese tiempo se corta por la mitad.
-> Hoy no afecta a nada: los trabajos largos de `mto-configuration` devuelven `202` al momento y el
+> **Streaming.** `read-timeout` es un plazo *total* de la llamada, no un tiempo máximo sin recibir
+> bytes. Un SSE, un *long-poll* o una descarga que dure más de ese tiempo se corta por la mitad,
+> aunque no deje de mandar bytes. Hoy no afecta a nada: los trabajos largos de `mto-configuration` devuelven `202` al momento y el
 > cliente consulta el estado. Si algún día se publica un endpoint de streaming, la solución no es
 > subir el timeout global —eso costaría el fallo rápido en todas las llamadas normales—, sino darle
 > su propia ruta con su cliente.
@@ -716,7 +749,7 @@ src/main/java/com/alejandro/mtogateway/
 │   ├── RemoveCorsRequestHeadersFilter.java     sin Origin ni Access-Control-* hacia el servicio
 │   └── RemoveCorsResponseHeadersFilter.java    sin Access-Control-* ni su Vary de vuelta
 └── controller/
-    └── FallbackController.java                 503 cuando el circuito está abierto
+    └── FallbackController.java                 503 si la llamada no salió, 504 si salió y no hubo respuesta
 
 keycloak/
 └── mto-gateway-partial-import.json             cliente mto-gateway-api y sus roles de operación

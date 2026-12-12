@@ -14,6 +14,11 @@ spring:
   # Timeouts del cliente HTTP que usa el gateway para hablar con los servicios. Son las claves en
   # plural de Boot 4.1; las 'spring.http.client.*' en singular estan deprecadas.
   #
+  # read-timeout es, con el cliente de la JDK (el que usa aqui Boot), un plazo TOTAL de la llamada:
+  # desde que sale la peticion hasta que se ha leido la respuesta entera, no un maximo sin recibir
+  # bytes. Vencido, el cliente recibe un 504 (el servicio pudo recibir la peticion); una conexion que
+  # no se abre es un 503 (FallbackController).
+  #
   # Un read-timeout global corta tambien respuestas largas (SSE, descargas grandes). Los trabajos
   # asincronos de mto-configuration devuelven 202 al momento y no se ven afectados, pero conviene
   # revisar este valor antes de publicar por aqui cualquier endpoint de streaming.
@@ -348,6 +353,15 @@ logging:
 
 # Configuracion propia de la aplicacion
 app:
+  # La descarga del JWK Set con el que se validan los tokens (Spring Security): 30 s de conexion y
+  # 30 s de lectura por defecto, el doble de lo que el gateway espera a un servicio. Con un Keycloak
+  # que acepta la conexion y no contesta, cada peticion cuyo token obliga a descargarlo se quedaba
+  # ese tiempo esperando aqui. Cero o negativo impide arrancar: seria no tener plazo.
+  keycloak:
+    http:
+      jwk-set-connect-timeout: ${KEYCLOAK_JWK_SET_CONNECT_TIMEOUT:2s}
+      jwk-set-read-timeout: ${KEYCLOAK_JWK_SET_READ_TIMEOUT:3s}
+
   # Destino de cada servicio ferroviario. Anadir uno nuevo son estas dos lineas mas su par de rutas
   # arriba; no hay nada que tocar en Java.
   services:

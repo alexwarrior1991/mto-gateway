@@ -1,25 +1,42 @@
 package com.alejandro.mtogateway;
 
+import com.alejandro.mtogateway.controller.FallbackController;
+import io.github.resilience4j.circuitbreaker.CallNotPermittedException;
+import io.github.resilience4j.circuitbreaker.CircuitBreaker;
+import io.github.resilience4j.circuitbreaker.CircuitBreakerRegistry;
+import org.junit.jupiter.api.AfterAll;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.boot.test.web.server.LocalServerPort;
+import org.springframework.cloud.gateway.server.mvc.common.MvcUtils;
+import org.springframework.http.ProblemDetail;
+import org.springframework.http.ResponseEntity;
+import org.springframework.mock.web.MockHttpServletRequest;
 import org.springframework.security.oauth2.jwt.Jwt;
 import org.springframework.security.oauth2.jwt.JwtDecoder;
 import org.springframework.test.context.DynamicPropertyRegistry;
 import org.springframework.test.context.DynamicPropertySource;
 import org.springframework.test.context.bean.override.mockito.MockitoBean;
+import org.springframework.web.client.ResourceAccessException;
 
 import java.io.IOException;
 import java.io.UncheckedIOException;
+import java.net.ConnectException;
+import java.net.InetAddress;
 import java.net.InetSocketAddress;
 import java.net.ServerSocket;
+import java.net.SocketTimeoutException;
 import java.net.URI;
 import java.net.http.HttpClient;
+import java.net.http.HttpConnectTimeoutException;
 import java.net.http.HttpRequest;
 import java.net.http.HttpResponse;
+import java.net.http.HttpTimeoutException;
 import java.time.Instant;
 import java.util.List;
+import java.util.concurrent.TimeoutException;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertTrue;
@@ -37,7 +54,11 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
         // 45s y no los 30s de produccion a proposito: el Retry-After se lee de la configuracion
         // real del circuito, asi que con un valor distinto del de application.yaml el test no puede
         // pasar por casualidad si alguien vuelve a escribir la cifra a mano.
-        properties = "resilience4j.circuitbreaker.configs.default.wait-duration-in-open-state=45s")
+        properties = {
+                "resilience4j.circuitbreaker.configs.default.wait-duration-in-open-state=45s",
+                // El plazo de respuesta, corto: mto-maintenance es aqui un servicio que acepta la conexion
+                // y no contesta nunca. Los demas apuntan a un puerto cerrado, que falla al instante.
+                "spring.http.clients.read-timeout=400ms"})
 class GatewayFallbackIntegrationTest {
 
     private static final HttpClient CLIENT = HttpClient.newBuilder()
@@ -54,11 +75,27 @@ class GatewayFallbackIntegrationTest {
         }
     }
 
+    /**
+     * Un servicio mudo: el sistema completa la conexión (la cola de {@code accept}) y nadie lee ni
+     * contesta. Es lo que ve el gateway de un servicio que recibe la petición y tarda más que el
+     * timeout.
+     */
+    private static ServerSocket muteService;
+
+    @AfterAll
+    static void closeTheMuteService() throws IOException {
+        if (muteService != null) {
+            muteService.close();
+        }
+    }
+
     @DynamicPropertySource
-    static void pointStockAtNothing(DynamicPropertyRegistry registry) {
+    static void pointStockAtNothing(DynamicPropertyRegistry registry) throws IOException {
         String dead = "http://127.0.0.1:" + closedPort();
+        muteService = new ServerSocket(0, 50, InetAddress.getLoopbackAddress());
+        String mute = "http://127.0.0.1:" + muteService.getLocalPort();
         registry.add("app.services.stock.url", () -> dead);
-        registry.add("app.services.maintenance.url", () -> dead);
+        registry.add("app.services.maintenance.url", () -> mute);
         registry.add("app.services.configuration.url", () -> dead);
         registry.add("app.services.users.url", () -> dead);
         registry.add("app.services.notification.url", () -> dead);
@@ -68,6 +105,12 @@ class GatewayFallbackIntegrationTest {
 
     @MockitoBean
     private JwtDecoder jwtDecoder;
+
+    @Autowired
+    private CircuitBreakerRegistry circuitBreakerRegistry;
+
+    @Autowired
+    private FallbackController fallbackController;
 
     @LocalServerPort
     private int gatewayPort;
@@ -103,6 +146,78 @@ class GatewayFallbackIntegrationTest {
 
         String correlationId = response.headers().firstValue("X-Correlation-Id").orElseThrow();
         assertTrue(response.body().contains(correlationId));
+    }
+
+    /**
+     * El servicio recibió la petición y no contestó dentro del {@code read-timeout}: pudo hacer lo que
+     * se le pedía. Eso no es el 503 «reintenta» de un servicio caído, sino un 504 sin
+     * {@code Retry-After} que dice que no se sabe, con el mismo cuerpo (servicio, correlación, ruta).
+     */
+    @Test
+    void aServiceThatGotTheRequestAndDidNotAnswerInTimeIsA504WithoutRetryAfter() throws Exception {
+        HttpResponse<String> response = CLIENT.send(
+                HttpRequest.newBuilder(URI.create("http://127.0.0.1:" + gatewayPort + "/api/maintenance/orders"))
+                        .header("Authorization", "Bearer stub-token")
+                        .POST(HttpRequest.BodyPublishers.ofString("{}"))
+                        .build(),
+                HttpResponse.BodyHandlers.ofString());
+
+        assertEquals(504, response.statusCode(), response.body());
+        assertTrue(response.headers().firstValue("Retry-After").isEmpty(),
+                "Un Retry-After invita a repetir una operación que quizá ya se hizo");
+        assertTrue(response.headers().firstValue("Content-Type").orElse("").startsWith("application/problem+json"));
+        assertTrue(response.body().contains("\"service\":\"mto-maintenance\""), response.body());
+        assertTrue(response.body().contains("\"status\":504"), response.body());
+        assertTrue(response.body().contains("No se sabe si la operación se hizo"), response.body());
+        assertTrue(response.body().contains("/api/maintenance/orders"), response.body());
+        assertTrue(response.body().contains(response.headers().firstValue("X-Correlation-Id").orElseThrow()));
+    }
+
+    /** Con el circuito abierto no se llama al servicio: nada se hizo, y el 503 dice cuándo volver. */
+    @Test
+    void anOpenCircuitIsStillA503WithRetryAfter() throws Exception {
+        CircuitBreaker circuit = circuitBreakerRegistry.circuitBreaker("mtoMaintenance");
+        circuit.transitionToOpenState();
+        try {
+            HttpResponse<String> response = call("/api/maintenance/orders");
+
+            assertEquals(503, response.statusCode(), response.body());
+            assertEquals("45", response.headers().firstValue("Retry-After").orElse(null));
+            assertTrue(response.body().contains("mto-maintenance"));
+        } finally {
+            circuit.reset();
+        }
+    }
+
+    /**
+     * Lo que el filtro del circuito deja apuntado, caso a caso: solo un timeout con la petición ya
+     * enviada es un 504. Un timeout de <i>conexión</i> es también un {@code HttpTimeoutException}, y
+     * no salió nada.
+     */
+    @Test
+    void onlyATimeoutAfterTheRequestWasSentIsA504() {
+        assertEquals(504, statusFor(new TimeoutException("TimeLimiter 'mtoStock' recorded a timeout exception.")));
+        assertEquals(504, statusFor(new ResourceAccessException("I/O error",
+                new HttpTimeoutException("Request timed out"))));
+        assertEquals(504, statusFor(new RuntimeException(new SocketTimeoutException("Read timed out"))));
+
+        assertEquals(503, statusFor(new ResourceAccessException("I/O error",
+                new HttpConnectTimeoutException("HTTP connect timed out"))));
+        assertEquals(503, statusFor(new ResourceAccessException("I/O error", new ConnectException())));
+        assertEquals(503, statusFor(CallNotPermittedException.createCallNotPermittedException(
+                circuitBreakerRegistry.circuitBreaker("mtoStock"))));
+        assertEquals(503, statusFor(new IllegalStateException("otra cosa")));
+        assertEquals(503, statusFor(null));
+    }
+
+    private int statusFor(Throwable failure) {
+        MockHttpServletRequest request = new MockHttpServletRequest("POST", "/fallback/stock");
+        if (failure != null) {
+            request.setAttribute(MvcUtils.CIRCUITBREAKER_EXECUTION_EXCEPTION_ATTR, failure);
+        }
+        ResponseEntity<ProblemDetail> response = fallbackController.fallback("stock", request);
+        assertEquals(response.getStatusCode().value() == 503, response.getHeaders().containsHeader("Retry-After"));
+        return response.getStatusCode().value();
     }
 
     /**
