@@ -21,14 +21,20 @@ import org.springframework.test.context.DynamicPropertySource;
 import org.springframework.test.context.bean.override.mockito.MockitoBean;
 import org.springframework.web.client.ResourceAccessException;
 
+import java.io.EOFException;
 import java.io.IOException;
+import java.io.InputStream;
 import java.io.UncheckedIOException;
 import java.net.ConnectException;
 import java.net.InetAddress;
 import java.net.InetSocketAddress;
+import java.net.ProtocolException;
 import java.net.ServerSocket;
+import java.net.Socket;
+import java.net.SocketException;
 import java.net.SocketTimeoutException;
 import java.net.URI;
+import java.net.UnknownHostException;
 import java.net.http.HttpClient;
 import java.net.http.HttpConnectTimeoutException;
 import java.net.http.HttpRequest;
@@ -37,6 +43,9 @@ import java.net.http.HttpTimeoutException;
 import java.time.Instant;
 import java.util.List;
 import java.util.concurrent.TimeoutException;
+import java.util.regex.Matcher;
+import java.util.regex.Pattern;
+import javax.net.ssl.SSLHandshakeException;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertTrue;
@@ -82,10 +91,51 @@ class GatewayFallbackIntegrationTest {
      */
     private static ServerSocket muteService;
 
+    /** Lee la petición entera y cierra sin contestar: pudo hacer la operación antes de cortar. */
+    private static ServerSocket closingService;
+
+    /** Lo mismo, pero cortando con un RST («Connection reset»). */
+    private static ServerSocket resettingService;
+
     @AfterAll
     static void closeTheMuteService() throws IOException {
-        if (muteService != null) {
-            muteService.close();
+        for (ServerSocket service : java.util.Arrays.asList(muteService, closingService, resettingService)) {
+            if (service != null) {
+                service.close();
+            }
+        }
+    }
+
+    /** Un servicio que lee cada petición hasta el final de su cuerpo y corta sin escribir nada. */
+    private static ServerSocket readsAndHangsUp(boolean reset) throws IOException {
+        ServerSocket server = new ServerSocket(0, 50, InetAddress.getLoopbackAddress());
+        Thread.ofVirtual().start(() -> {
+            while (!server.isClosed()) {
+                try (Socket socket = server.accept()) {
+                    readWholeRequest(socket.getInputStream());
+                    if (reset) {
+                        socket.setSoLinger(true, 0);
+                    }
+                } catch (IOException e) {
+                    // cerrado al acabar la clase, o un cliente que se fue: nada que hacer
+                }
+            }
+        });
+        return server;
+    }
+
+    private static void readWholeRequest(InputStream in) throws IOException {
+        StringBuilder head = new StringBuilder();
+        while (!head.toString().endsWith("\r\n\r\n")) {
+            int read = in.read();
+            if (read < 0) {
+                return;
+            }
+            head.append((char) read);
+        }
+        Matcher length = Pattern.compile("(?i)content-length: *(\\d+)").matcher(head);
+        if (length.find()) {
+            in.readNBytes(Integer.parseInt(length.group(1)));
         }
     }
 
@@ -97,8 +147,10 @@ class GatewayFallbackIntegrationTest {
         registry.add("app.services.stock.url", () -> dead);
         registry.add("app.services.maintenance.url", () -> mute);
         registry.add("app.services.configuration.url", () -> dead);
-        registry.add("app.services.users.url", () -> dead);
-        registry.add("app.services.notification.url", () -> dead);
+        closingService = readsAndHangsUp(false);
+        resettingService = readsAndHangsUp(true);
+        registry.add("app.services.users.url", () -> "http://127.0.0.1:" + closingService.getLocalPort());
+        registry.add("app.services.notification.url", () -> "http://127.0.0.1:" + resettingService.getLocalPort());
         registry.add("app.services.resources.url", () -> dead);
         registry.add("app.services.production.url", () -> dead);
     }
@@ -173,6 +225,45 @@ class GatewayFallbackIntegrationTest {
         assertTrue(response.body().contains(response.headers().firstValue("X-Correlation-Id").orElseThrow()));
     }
 
+    /**
+     * El servicio leyó el {@code POST} entero y cerró sin contestar: pudo hacer commit antes de caer.
+     * No es el 503 «reintenta»: es un 502 sin {@code Retry-After} que dice que no se sabe.
+     */
+    @Test
+    void aServiceThatReadTheRequestAndHungUpIsA502WithoutRetryAfter() throws Exception {
+        HttpResponse<String> response = post("/api/users/users");
+
+        assertEquals(502, response.statusCode(), response.body());
+        assertTrue(response.headers().firstValue("Retry-After").isEmpty(),
+                "Un Retry-After invita a repetir una operación que quizá ya se hizo");
+        assertTrue(response.headers().firstValue("Content-Type").orElse("").startsWith("application/problem+json"));
+        assertTrue(response.body().contains("\"service\":\"mto-users\""), response.body());
+        assertTrue(response.body().contains("\"status\":502"), response.body());
+        assertTrue(response.body().contains("No se sabe si la operación se hizo"), response.body());
+        assertTrue(response.body().contains(response.headers().firstValue("X-Correlation-Id").orElseThrow()));
+    }
+
+    /** Lo mismo cuando corta con un reset. */
+    @Test
+    void aServiceThatReadTheRequestAndResetTheConnectionIsA502WithoutRetryAfter() throws Exception {
+        HttpResponse<String> response = post("/api/notifications/admin/broadcasts");
+
+        assertEquals(502, response.statusCode(), response.body());
+        assertTrue(response.headers().firstValue("Retry-After").isEmpty());
+        assertTrue(response.body().contains("\"service\":\"mto-notification\""), response.body());
+        assertTrue(response.body().contains("No se sabe si la operación se hizo"), response.body());
+    }
+
+    private HttpResponse<String> post(String path) throws Exception {
+        return CLIENT.send(
+                HttpRequest.newBuilder(URI.create("http://127.0.0.1:" + gatewayPort + path))
+                        .header("Authorization", "Bearer stub-token")
+                        .header("Content-Type", "application/json")
+                        .POST(HttpRequest.BodyPublishers.ofString("{\"a\":1}"))
+                        .build(),
+                HttpResponse.BodyHandlers.ofString());
+    }
+
     /** Con el circuito abierto no se llama al servicio: nada se hizo, y el 503 dice cuándo volver. */
     @Test
     void anOpenCircuitIsStillA503WithRetryAfter() throws Exception {
@@ -190,12 +281,13 @@ class GatewayFallbackIntegrationTest {
     }
 
     /**
-     * Lo que el filtro del circuito deja apuntado, caso a caso: solo un timeout con la petición ya
-     * enviada es un 504. Un timeout de <i>conexión</i> es también un {@code HttpTimeoutException}, y
+     * Lo que el filtro del circuito deja apuntado, caso a caso: solo lo que se sabe que no salió es
+     * un 503 con {@code Retry-After}; un timeout con la petición ya enviada es un 504, y cualquier
+     * otro fallo, un 502. Un timeout de <i>conexión</i> es también un {@code HttpTimeoutException}, y
      * no salió nada.
      */
     @Test
-    void onlyATimeoutAfterTheRequestWasSentIsA504() {
+    void onlyWhatIsKnownNotToHaveBeenSentIsA503() {
         assertEquals(504, statusFor(new TimeoutException("TimeLimiter 'mtoStock' recorded a timeout exception.")));
         assertEquals(504, statusFor(new ResourceAccessException("I/O error",
                 new HttpTimeoutException("Request timed out"))));
@@ -206,8 +298,19 @@ class GatewayFallbackIntegrationTest {
         assertEquals(503, statusFor(new ResourceAccessException("I/O error", new ConnectException())));
         assertEquals(503, statusFor(CallNotPermittedException.createCallNotPermittedException(
                 circuitBreakerRegistry.circuitBreaker("mtoStock"))));
-        assertEquals(503, statusFor(new IllegalStateException("otra cosa")));
-        assertEquals(503, statusFor(null));
+        assertEquals(503, statusFor(new ResourceAccessException("I/O error",
+                new IOException(new UnknownHostException("mto-stock")))));
+        assertEquals(503, statusFor(new ResourceAccessException("I/O error",
+                new SSLHandshakeException("no hay certificado de confianza"))));
+
+        assertEquals(502, statusFor(new ResourceAccessException("I/O error",
+                new IOException("HTTP/1.1 header parser received no bytes", new EOFException()))));
+        assertEquals(502, statusFor(new ResourceAccessException("I/O error",
+                new SocketException("Connection reset"))));
+        assertEquals(502, statusFor(new ResourceAccessException("I/O error",
+                new ProtocolException("Invalid status line"))));
+        assertEquals(502, statusFor(new IllegalStateException("otra cosa")));
+        assertEquals(502, statusFor(null));
     }
 
     private int statusFor(Throwable failure) {

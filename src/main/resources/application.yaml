@@ -16,8 +16,10 @@ spring:
   #
   # read-timeout es, con el cliente de la JDK (el que usa aqui Boot), un plazo TOTAL de la llamada:
   # desde que sale la peticion hasta que se ha leido la respuesta entera, no un maximo sin recibir
-  # bytes. Vencido, el cliente recibe un 504 (el servicio pudo recibir la peticion); una conexion que
-  # no se abre es un 503 (FallbackController).
+  # bytes. Vencido antes de que lleguen las cabeceras de la respuesta, el cliente recibe un 504 (el
+  # servicio pudo recibir la peticion); una conexion que no se abre es un 503, y una que el servicio
+  # corta sin contestar, un 502 (FallbackController). Vencido con las cabeceras ya recibidas, a mitad
+  # del cuerpo, el corte ocurre fuera del filtro del circuito y sale el 500 generico.
   #
   # Un read-timeout global corta tambien respuestas largas (SSE, descargas grandes). Los trabajos
   # asincronos de mto-configuration devuelven 202 al momento y no se ven afectados, pero conviene

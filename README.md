@@ -154,7 +154,7 @@ partir de una base.
 | `MTO_RESOURCES_URL` | `http://localhost:8089` | Destino de `/api/resources/**` |
 | `MTO_PRODUCTION_URL` | `http://localhost:8091` | Destino de `/api/production/**` |
 | `GATEWAY_CONNECT_TIMEOUT` | `2s` | Abrir el socket contra el servicio |
-| `GATEWAY_READ_TIMEOUT` | `15s` | Plazo **total** de la llamada al servicio, desde que sale la petición hasta leer la respuesta entera; vencido, 504. Ver [Timeouts y resiliencia](#timeouts-y-resiliencia) |
+| `GATEWAY_READ_TIMEOUT` | `15s` | Plazo **total** de la llamada al servicio, desde que sale la petición hasta leer la respuesta entera; vencido sin haber recibido las cabeceras de la respuesta, 504. Ver [Timeouts y resiliencia](#timeouts-y-resiliencia) |
 | `GATEWAY_CIRCUIT_BREAKER_TIMEOUT` | `20s` | Red de seguridad de Resilience4j |
 | `GATEWAY_MAX_REQUEST_BODY_SIZE` | `21MB` | Lo más que mide el cuerpo de una petición; por encima, 413. Ver [Cuerpos y subidas](#cuerpos-y-subidas) |
 | `KEYCLOAK_ISSUER_URI` | `http://auth.mto.local:8082/realms/mto` | Realm que emite los tokens |
@@ -524,28 +524,43 @@ tope y con una subida más lenta que los timeouts.
   - `read-timeout` (15 s) es, con el cliente HTTP de la JDK —el que Boot usa aquí—, un **plazo total
     de la llamada**: cuenta desde que sale la petición hasta que se ha leído la respuesta entera
     (`JdkClientHttpRequest` cancela la petición al cumplirse, también a mitad del cuerpo). No es un
-    máximo sin recibir bytes: un servicio que contesta despacio pero sin pausas se corta igual.
+    máximo sin recibir bytes: un servicio que contesta despacio pero sin pausas se corta igual. El
+    504 de abajo es el del plazo vencido **antes de recibir las cabeceras** de la respuesta; si vence
+    con las cabeceras ya recibidas, a mitad del cuerpo, el corte ocurre fuera del filtro del circuito
+    y el cliente ve el 500 genérico, no el 504.
 - Cada ruta de API lleva un `CircuitBreaker` de Resilience4j con su `fallbackUri`. Cuando la llamada
   falla, la respuesta la da `FallbackController`, en `application/problem+json`, con el servicio
   concreto (`service`), la correlación (`correlationId`) y la ruta pedida (`instance`), en vez de un
-  500 con la traza del proxy dentro. **Qué responde depende de si la petición llegó a salir**:
+  500 con la traza del proxy dentro. **Qué responde depende de si la petición llegó a salir**, y solo
+  lo que se sabe que no salió invita a reintentar:
 
   | Qué pasó | Respuesta | Qué puede hacer el cliente |
   |---|---|---|
   | El circuito está abierto, la conexión se rechaza o no se abre en `connect-timeout`: la petición **no salió** | **503** con `Retry-After` (expuesta por [CORS](#cors)) | Reintentar pasado ese tiempo: no se hizo nada |
   | La petición salió y el servicio no contestó dentro de `read-timeout` (o lo cortó el `TimeLimiter`) | **504**, **sin** `Retry-After`; el detalle dice que no se sabe si la operación se hizo | Comprobar antes de repetir: el servicio pudo recibirla y terminarla después |
+  | Cualquier otro fallo: el servicio leyó la petición y cerró o reseteó la conexión sin contestar, contestó algo que no es HTTP, o un fallo que el gateway no reconoce | **502**, **sin** `Retry-After`; el mismo aviso de que no se sabe si la operación se hizo | Comprobar antes de repetir: pudo hacerla antes de cortar |
 
-  Antes los dos casos eran el mismo 503 «reintenta», y una escritura que tardaba más de 15 s invitaba
-  a repetirla sobre una que quizá ya estaba hecha. El gateway lo distingue por la excepción que el
+  Antes todos eran el mismo 503 «reintenta», y una escritura que tardaba más de 15 s, o cuya
+  respuesta se perdía, invitaba a repetirla sobre una que quizá ya estaba hecha. El gateway lo distingue por la excepción que el
   filtro `CircuitBreaker` deja en el atributo `MvcUtils.CIRCUITBREAKER_EXECUTION_EXCEPTION_ATTR` de la
   petición antes del `forward`: `CallNotPermittedException` (circuito abierto), una causa
-  `ConnectException` / `HttpConnectTimeoutException` (no conectó), una causa `HttpTimeoutException`
-  (el `read-timeout`) o `TimeoutException` (el `TimeLimiter`). Cualquier otro fallo sigue siendo el
-  503. El cuerpo del 504 es el mismo que el del 503, con `status: 504`:
+  `ConnectException` / `HttpConnectTimeoutException` / `UnknownHostException` /
+  `UnresolvedAddressException` / `SSLHandshakeException` en cualquier punto de la cadena (no conectó;
+  se mira antes que el timeout, porque `HttpConnectTimeoutException` es hija de
+  `HttpTimeoutException`), una causa `HttpTimeoutException` (el `read-timeout`) o `TimeoutException`
+  (el `TimeLimiter`). Cualquier otro fallo (un `EOFException`, «Connection reset», un
+  `ProtocolException`...) es el 502. El cuerpo del 504 y el del 502 son el mismo que el del 503, con
+  su `status`, su `title` y su detalle:
 
   ```json
   {"title": "Gateway Timeout", "status": 504,
    "detail": "El servicio mto-stock no ha contestado a tiempo. No se sabe si la operación se hizo: compruébalo antes de repetirla.",
+   "instance": "/api/stock/movements/outputs", "service": "mto-stock", "correlationId": "…"}
+  ```
+
+  ```json
+  {"title": "Bad Gateway", "status": 502,
+   "detail": "La llamada al servicio mto-stock ha fallado sin una respuesta válida. No se sabe si la operación se hizo: compruébalo antes de repetirla.",
    "instance": "/api/stock/movements/outputs", "service": "mto-stock", "correlationId": "…"}
   ```
 
@@ -749,7 +764,7 @@ src/main/java/com/alejandro/mtogateway/
 │   ├── RemoveCorsRequestHeadersFilter.java     sin Origin ni Access-Control-* hacia el servicio
 │   └── RemoveCorsResponseHeadersFilter.java    sin Access-Control-* ni su Vary de vuelta
 └── controller/
-    └── FallbackController.java                 503 si la llamada no salió, 504 si salió y no hubo respuesta
+    └── FallbackController.java                 503 si la llamada no salió, 504 si no hubo respuesta a tiempo, 502 en otro fallo
 
 keycloak/
 └── mto-gateway-partial-import.json             cliente mto-gateway-api y sus roles de operación
