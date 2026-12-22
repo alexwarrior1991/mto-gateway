@@ -249,6 +249,15 @@ server:
   # La direccion del cliente que se dice a los servicios NO depende de esto: sale de
   # app.forwarded.trusted-proxies, mas abajo, y se lee por debajo de esta estrategia, que con
   # 'framework' se cree el primer valor de X-Forwarded-For, el que escribe cualquiera.
+  #
+  # Boot 4.2 depreca esta propiedad en favor de server.request.header.forwarded.strategy, y sigue
+  # atendiendola. No se cambia todavia a proposito: la variable SERVER_FORWARD_HEADERS_STRATEGY que pone
+  # el despliegue enlaza por si sola con ESTA propiedad, y con las dos puestas Boot no arranca. Pasarse
+  # a la nueva es cambiar a la vez esta linea y la variable en mto-platform
+  # (SERVER_REQUEST_HEADER_FORWARDED_STRATEGY), en el mismo despliegue; con una imagen nueva y la variable
+  # vieja el gateway no arranca, y al reves se queda en 'none' sin avisar. Con 'framework' Boot 4.2 lee
+  # las X-Forwarded-* (no la cabecera Forwarded del RFC 7239) e ignora X-Forwarded-Prefix, que es lo
+  # que se quiere: delante no hay ningun proxy que quite un prefijo.
   forward-headers-strategy: ${SERVER_FORWARD_HEADERS_STRATEGY:none}
   # Sin esto, un fallo del gateway devuelve al cliente la ruta interna y la traza. El detalle util
   # queda en el log, que es donde se puede correlacionar con el X-Correlation-Id.
