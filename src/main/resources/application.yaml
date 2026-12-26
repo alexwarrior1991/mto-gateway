@@ -323,7 +323,8 @@ management:
   # mensaje y el consumidor de mto-stock lo continua; ver README.md.
   tracing:
     export:
-      # Solo la exportacion: sin ella sigue habiendo traceId en el log y traceparent entre servicios.
+      # Apagada, no se exporta ni se propaga: cada servicio sigue con su traceId en el log, pero no viaja
+      # traceparent entre ellos (los propagadores de Boot dependen de esta misma propiedad).
       enabled: ${MTO_TRACING_ENABLED:true}
     sampling:
       # Muestrear el 100% en un servicio con trafico real es caro y casi nunca hace falta. Ojo: un

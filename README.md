@@ -166,7 +166,7 @@ partir de una base.
 | `SERVER_FORWARD_HEADERS_STRATEGY` | `none` | `framework` solo detrás de un ingress de confianza |
 | `GATEWAY_TRUSTED_PROXIES` | *(vacío)* | Proxies a los que se cree el `X-Forwarded-For`: IP o CIDR, separados por comas. Ver [De dónde viene la llamada](#de-dónde-viene-la-llamada) |
 | `MANAGEMENT_ENDPOINTS_WEB_EXPOSURE_INCLUDE` | `health,info,prometheus` | Endpoints de Actuator publicados |
-| `MTO_TRACING_ENABLED` | `true` | Exportar las trazas al colector (sin ello sigue habiendo `traceId` en el log y entre servicios) |
+| `MTO_TRACING_ENABLED` | `true` | Exportar las trazas al colector (sin ello no se exporta ni viaja `traceparent` entre servicios; cada uno sigue con su `traceId` en el log) |
 | `MTO_TRACING_SAMPLING_PROBABILITY` | `0.1` | Fracción de trazas muestreadas |
 | `OTEL_EXPORTER_OTLP_TRACES_ENDPOINT` | `http://localhost:4318/v1/traces` | Colector OTLP |
 | `SPRING_THREADS_VIRTUAL_ENABLED` | `true` | Hilos virtuales para el proxy bloqueante, también en el circuito |
