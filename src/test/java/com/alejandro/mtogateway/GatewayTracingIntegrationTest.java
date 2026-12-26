@@ -104,7 +104,7 @@ class GatewayTracingIntegrationTest {
         String uri = "http://127.0.0.1:" + DOWNSTREAM.getAddress().getPort();
         registry.add("app.services.configuration.url", () -> uri);
         registry.add("app.services.stock.url", () -> uri);
-        registry.add("management.otlp.tracing.endpoint", () -> uri + "/v1/traces");
+        registry.add("management.opentelemetry.tracing.export.otlp.endpoint", () -> uri + "/v1/traces");
     }
 
     @AfterAll

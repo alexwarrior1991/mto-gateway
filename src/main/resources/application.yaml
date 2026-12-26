@@ -322,16 +322,22 @@ management:
   # incluso al salto asincrono, porque mto-configuration inyecta el contexto en las cabeceras del
   # mensaje y el consumidor de mto-stock lo continua; ver README.md.
   tracing:
-    enabled: ${MTO_TRACING_ENABLED:true}
+    export:
+      # Solo la exportacion: sin ella sigue habiendo traceId en el log y traceparent entre servicios.
+      enabled: ${MTO_TRACING_ENABLED:true}
     sampling:
       # Muestrear el 100% en un servicio con trafico real es caro y casi nunca hace falta. Ojo: un
       # span NO muestreado sigue propagando su traceparent (con el flag a 00), asi que la cadena
       # entre servicios no se rompe por muestrear poco.
       probability: ${MTO_TRACING_SAMPLING_PROBABILITY:0.1}
 
-  otlp:
+  opentelemetry:
     tracing:
-      endpoint: ${OTEL_EXPORTER_OTLP_TRACES_ENDPOINT:http://localhost:4318/v1/traces}
+      export:
+        otlp:
+          endpoint: ${OTEL_EXPORTER_OTLP_TRACES_ENDPOINT:http://localhost:4318/v1/traces}
+
+  otlp:
     metrics:
       export:
         # Las metricas salen por Prometheus (ver /actuator/prometheus). El starter de OpenTelemetry
